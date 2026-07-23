@@ -78,4 +78,4 @@ beschleunigte Zeichenpfad nicht.
 
 ## Lizenz
 
-GPLv3 — siehe [COPYING](COPYING).
+GPLv3 — siehe [LICENSE](LICENSE).
