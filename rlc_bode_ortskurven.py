@@ -35,8 +35,11 @@ Bedienung
   * Schieber R, L, C     : Bauteilwerte (dekadisch, 10^x)
   * Schieber ω           : Markerfrequenz, bezogen auf die Kennfrequenz ω₀
                            der jeweiligen Schaltung. Der Marker erscheint
-                           gleichzeitig in allen vier Diagrammen.
-  * Button "Zurücksetzen": Bauteilwerte zurück auf 1
+                           gleichzeitig in allen vier Diagrammen. Sein
+                           Stellbereich ist eine halbe Dekade kleiner als
+                           der Anzeigebereich, damit der Marker die
+                           gerasterte Frequenzachse nie verlassen kann.
+  * Button "Zurücksetzen": Bauteilwerte zurück auf 1, Marker zurück auf ω₀
 
 Didaktische Kernaussagen
 ------------------------
@@ -75,13 +78,19 @@ Beschriftungen im Bedienfeld sind zweispaltig gesetzt: Name linksbündig,
 Wert rechtsbündig am Feldrand. Lange Zusatzangaben stehen in einer eigenen,
 kleiner gesetzten Zeile. Dadurch kann kein Text mehr aus dem Feld in die
 Diagramme laufen. Die Grenzen des Felds stehen in PANEL_* und werden von
-check_layout() geprüft.
+check_layout() geprüft; der Test läuft ohne Fenster über
+    python3 rlc_bode_ortskurven.py --check-layout
+(Exit-Code 0 = alle Texte im Feld, 1 = Überstand).
 
 Plattformen
 -----------
 Läuft unter Linux, macOS und Windows. Es wird versucht, ein interaktives
-Backend zu laden (Qt5Agg -> QtAgg -> TkAgg -> MacOSX). Mit der Umgebungs-
-variablen MPLBACKEND kann die Wahl übersteuert werden. Unterstützt ein
+Backend zu laden (Qt5Agg -> QtAgg -> TkAgg -> MacOSX). Da matplotlib.use()
+den Backend-Import aufschiebt, solange pyplot noch nicht geladen ist, wird
+vor der Wahl per importlib.util.find_spec geprüft, ob das zugehörige
+GUI-Toolkit überhaupt installiert ist - sonst griffe die Fallback-Kette
+nie und das Programm stürzte erst bei der Fenstererzeugung ab. Mit der
+Umgebungsvariablen MPLBACKEND kann die Wahl übersteuert werden. Unterstützt ein
 Backend kein Blitting, fällt das Tool automatisch auf volles Neuzeichnen
 zurück. Alle verwendeten Sonderzeichen sind in den mit matplotlib
 ausgelieferten DejaVu-Schriften enthalten.
@@ -89,6 +98,7 @@ ausgelieferten DejaVu-Schriften enthalten.
 Abhängigkeiten: numpy, matplotlib (+ PyQt5 oder tkinter für die Anzeige)
 """
 
+import importlib.util
 import os
 import sys
 
@@ -96,20 +106,44 @@ import numpy as np
 import matplotlib
 
 N_POINTS = 600            # Stützstellen der Frequenzachse
+N_ANGLE = 181             # Zusatzpunkte, winkeläquidistant auf dem
+                          # Ortskurvenkreis (nur RLC, siehe freq_grid)
 DECADES = 3.0             # Dekaden ober- und unterhalb von ω₀
+MARKER_DECADES = DECADES - 0.5   # Stellbereich des ω-Schiebers; die halbe
+                                 # Dekade Reserve deckt die Rasterung
+                                 # decade = round(lg ω₀) ab, so dass der
+                                 # Marker die x-Achse nie verlassen kann
 REDRAW_INTERVAL_MS = 25   # Bündelung schneller Schieberereignisse
+
+# Interaktive Backends und die GUI-Toolkits, von denen sie abhängen.
+# matplotlib.use() validiert nur den Namen und importiert das Toolkit erst
+# bei der Fenstererzeugung - deshalb muss die Verfügbarkeit hier selbst
+# geprüft werden, sonst ist die Fallback-Kette wirkungslos.
+BACKEND_CANDIDATES = (
+    ("Qt5Agg", ("PyQt5", "PySide2")),
+    ("QtAgg", ("PyQt6", "PySide6", "PyQt5", "PySide2")),
+    ("TkAgg", ("tkinter",)),
+)
 
 
 def select_backend():
-    """Erstes verfügbares interaktives Backend aktivieren."""
+    """Erstes interaktives Backend mit installiertem Toolkit aktivieren."""
     if os.environ.get("MPLBACKEND"):          # Nutzerwunsch hat Vorrang
         return matplotlib.get_backend()
-    for candidate in ("Qt5Agg", "QtAgg", "TkAgg", "MacOSX"):
+    for candidate, toolkits in BACKEND_CANDIDATES:
+        if not any(importlib.util.find_spec(m) for m in toolkits):
+            continue
         try:
             matplotlib.use(candidate, force=True)
             return candidate
         except Exception:
             continue
+    if sys.platform == "darwin":              # braucht kein Zusatz-Toolkit
+        try:
+            matplotlib.use("MacOSX", force=True)
+            return "MacOSX"
+        except Exception:
+            pass
     return matplotlib.get_backend()
 
 
@@ -172,7 +206,11 @@ def char_frequency(key, R, L, C):
 
 
 def zy(key, w, R, L, C):
-    """Impedanz Z(jω) und Admittanz Y(jω) als komplexe Arrays."""
+    """Impedanz Z(jω) und Admittanz Y(jω) als komplexe Arrays.
+
+    Berechnet wird jeweils die 'natürliche' Größe der Topologie exakt
+    (Y bei Parallel-, Z bei Reihenschaltung); die andere folgt durch
+    genau eine Inversion."""
     jw = 1j * np.asarray(w, dtype=float)
 
     if key == "p_rc":
@@ -182,19 +220,55 @@ def zy(key, w, R, L, C):
     elif key == "p_rlc":
         Y = 1.0 / R + jw * C + 1.0 / (jw * L)
     elif key == "s_rc":
-        Y = 1.0 / (R + 1.0 / (jw * C))
+        Z = R + 1.0 / (jw * C)
     elif key == "s_rl":
-        Y = 1.0 / (R + jw * L)
+        Z = R + jw * L
     elif key == "s_rlc":
-        Y = 1.0 / (R + jw * L + 1.0 / (jw * C))
+        Z = R + jw * L + 1.0 / (jw * C)
     else:
         raise ValueError("unbekannte Schaltung: %s" % key)
 
-    return 1.0 / Y, Y
+    if key.startswith("p_"):
+        return 1.0 / Y, Y
+    return Z, 1.0 / Z
 
 
 def db(x):
     return 20.0 * np.log10(np.abs(x))
+
+
+def freq_grid(key, wc, R, L, C):
+    """Frequenzraster: dekadisch gerastertes log-Grundraster; bei RLC
+    zusätzlich Punkte, die auf dem Ortskurvenkreis winkeläquidistant
+    liegen.
+
+    Hintergrund: Bei hoher Güte Q wird der Kreis fast vollständig in
+    einem Band der Breite ~ω₀/Q um die Resonanz durchlaufen. Ein rein
+    logarithmisches Raster legt dorthin nur wenige Stützstellen - der
+    Kreis würde als Polygon gezeichnet (und die Resonanzspitze im
+    Bodediagramm abgestumpft).
+
+    Herleitung: Die Gerade (Re = const) lässt sich als 1 + j·tanφ
+    parametrisieren; ihre Inversion ist (d/2)·(1 + e^(-j2φ)) - der
+    Kreiswinkel ist also exakt 2φ, äquidistantes φ ergibt äquidistante
+    Kreispunkte. Mit u = ω/ω₀ gilt tanφ = Q·(u - 1/u), wobei
+    Q = R·sqrt(C/L) (parallel) bzw. Q = sqrt(L/C)/R (Reihe). Auflösen
+    nach u (positive Wurzel der quadratischen Gleichung):
+        t = tanφ / Q,   u = (t + sqrt(t² + 4)) / 2  > 0.
+
+    Rückgabe: (decade, w_lo, w_hi, w) - die Achsengrenzen bleiben auf
+    dem dekadischen Raster, auch wenn Zusatzpunkte darüber hinausragen."""
+    decade = float(np.round(np.log10(wc)))
+    w_lo = 10.0 ** (decade - DECADES)
+    w_hi = 10.0 ** (decade + DECADES)
+    w = np.logspace(decade - DECADES, decade + DECADES, N_POINTS)
+    if key in ("p_rlc", "s_rlc"):
+        q = R * np.sqrt(C / L) if key == "p_rlc" else np.sqrt(L / C) / R
+        phi = np.linspace(-0.5 * np.pi, 0.5 * np.pi, N_ANGLE + 2)[1:-1]
+        t = np.tan(phi) / q
+        u = 0.5 * (t + np.sqrt(t * t + 4.0))    # ω/ω₀, stets > 0
+        w = np.unique(np.concatenate([w, wc * u]))
+    return decade, w_lo, w_hi, w
 
 
 def deg(x):
@@ -257,15 +331,15 @@ class BlitManager:
             self._draw_artists()
             self.canvas.blit(self.canvas.figure.bbox)
         except Exception:
-            self._disable()
+            self.disable()
 
     def _draw_artists(self):
         fig = self.canvas.figure
         for a in self.artists:
             fig.draw_artist(a)
 
-    def _disable(self):
-        """Backend kann kein Blitting -> normaler Betrieb."""
+    def disable(self):
+        """Blitting nicht möglich/gewollt -> normaler Betrieb."""
         self.supported = False
         for a in self.artists:
             a.set_animated(False)
@@ -280,7 +354,7 @@ class BlitManager:
             self.canvas.blit(self.canvas.figure.bbox)
             self.canvas.flush_events()
         except Exception:
-            self._disable()
+            self.disable()
             self.canvas.draw_idle()
 
 
@@ -315,6 +389,11 @@ class App:
         self._build_artists()
         self._build_panel()
         self.blit = BlitManager(self.fig.canvas, self._animated())
+        if not self._sliders_blittable:
+            # Ohne Zugriff auf die Slider-Interna würde der Griff beim
+            # Ziehen im gecachten Hintergrund "einfrieren" - dann lieber
+            # sauber auf volles Neuzeichnen zurückfallen.
+            self.blit.disable()
         self._patch_save()
         self.update()
 
@@ -454,7 +533,9 @@ class App:
 
         heading(0.416, "MARKERFREQUENZ")
         self.t_w, self.v_w = row(0.378, "ω")
-        self.s_w = slider(0.350, -3.0, 3.0)
+        # ±(DECADES - 0.5): Rasterung decade = round(lg ω₀) verschiebt die
+        # Achse um höchstens eine halbe Dekade - der Marker bleibt sichtbar.
+        self.s_w = slider(0.350, -MARKER_DECADES, MARKER_DECADES)
         self.sub_w = fig.text(LX, 0.318, "", fontsize=8.5, color=C_MUTE,
                               va="baseline")
 
@@ -488,9 +569,17 @@ class App:
                 self.l_ny, self.p_ny, self.a_ny,
                 self.info, self.sub_w,
                 self.v_R, self.v_L, self.v_C, self.v_w]
+        # poly und _handle sind matplotlib-Interna (vorhanden bis
+        # einschließlich 3.10); fehlen sie einmal, wird Blitting insgesamt
+        # deaktiviert statt eingefrorene Slider zu riskieren.
+        self._sliders_blittable = True
         for s in (self.s_R, self.s_L, self.s_C, self.s_w):
-            arts.append(getattr(s, "poly", None))
-            arts.append(getattr(s, "_handle", None))
+            poly = getattr(s, "poly", None)
+            handle = getattr(s, "_handle", None)
+            if poly is None or handle is None:
+                self._sliders_blittable = False
+            arts.append(poly)
+            arts.append(handle)
         return arts
 
     def _patch_save(self):
@@ -569,8 +658,8 @@ class App:
                            else "– ungenutzt –")
 
         wc = char_frequency(self.key, self.R, self.L, self.C)
-        decade = float(np.round(np.log10(wc)))          # gerasterte x-Achse
-        w = np.logspace(decade - DECADES, decade + DECADES, N_POINTS)
+        decade, w_lo, w_hi, w = freq_grid(self.key, wc, self.R, self.L,
+                                          self.C)
         Z, Y = zy(self.key, w, self.R, self.L, self.C)
 
         ratio = 10.0 ** self.s_w.val
@@ -596,17 +685,20 @@ class App:
         self.p_pz.set_data([w_m], [deg(Zm)])
         self.p_py.set_data([w_m], [deg(Ym)])
 
-        # --- Achsengrenzen, auf grobe Stufen gerastert
-        lo = 20.0 * np.floor(min(mz.min(), my.min()) / 20.0)
-        hi = 20.0 * np.ceil(max(mz.max(), my.max()) / 20.0)
+        # --- Achsengrenzen, auf grobe Stufen gerastert. Nur sichtbare
+        # Punkte zählen - Zusatzpunkte können außerhalb der x-Achse liegen.
+        vis = (w >= w_lo) & (w <= w_hi)
+        lo = 20.0 * np.floor(min(mz[vis].min(), my[vis].min()) / 20.0)
+        hi = 20.0 * np.ceil(max(mz[vis].max(), my[vis].max()) / 20.0)
+        hi = max(hi, lo + 20.0)             # entartete Grenzen ausschließen
         sz = nice_scale(self.R)
         sy = nice_scale(1.0 / self.R)
         view = (decade, lo, hi, sz, sy)
         if view != self._view:
             self._view = view
-            self.ax_mag.set_xlim(w[0], w[-1])
+            self.ax_mag.set_xlim(w_lo, w_hi)
             self.ax_mag.set_ylim(lo, hi)
-            self.ax_pha.set_xlim(w[0], w[-1])
+            self.ax_pha.set_xlim(w_lo, w_hi)
             self._set_locus_limits(self.ax_nz, sz)
             self._set_locus_limits(self.ax_ny, sy)
             self._force_full = True
@@ -670,7 +762,17 @@ def check_layout(app, verbose=True):
     return bad
 
 
-def main():
+def main(argv=None):
+    args = sys.argv[1:] if argv is None else list(argv)
+
+    if "--check-layout" in args:
+        # Regressionstest des Bedienfelds - braucht kein Fenster und
+        # funktioniert deshalb auch mit dem Agg-Backend (z. B. in CI).
+        plt.switch_backend("Agg")
+        app = App()
+        bad = check_layout(app)
+        return 1 if bad else 0
+
     if matplotlib.get_backend().lower() == "agg":
         print("Kein interaktives Backend gefunden (aktuell: Agg).",
               file=sys.stderr)
